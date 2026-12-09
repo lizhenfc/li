@@ -1,0 +1,82 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+docker exec -i \
+  -e ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+  lzy_9.2.0_sglang bash -s <<'BASH'
+set -Eeuo pipefail
+
+export SGLANG_HOST_IP=172.27.12.101
+cd /mnt/share/l00982084/sglang
+test "$(git rev-parse HEAD)" = 28e576357488645398401d3badf44a24fc661cdf
+export PYTHONPATH="/mnt/share/l00982084/sglang/python${PYTHONPATH:+:$PYTHONPATH}"
+
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+unset ASCEND_CUSTOM_OPP_PATH ASCEND_LAUNCH_BLOCKING
+source /usr/local/Ascend/cann-9.2.0/set_env.sh
+
+export SGLANG_ENABLE_JIT_DEEPGEMM=False SGLANG_OPT_DEEPGEMM_HC_PRENORM=False
+export SGLANG_OPT_USE_TILELANG_MHC_PRE=False SGLANG_OPT_USE_TILELANG_MHC_POST=False
+export SGLANG_NPU_PROFILING=0 TORCH_NPU_DEVICE_CAPABILITY=0.0 TASK_QUEUE_ENABLE=0
+export HCCL_BUFFSIZE=1024 HCCL_CONNECT_TIMEOUT=300
+export HCCL_SOCKET_IFNAME=data0.172 GLOO_SOCKET_IFNAME=data0.172
+export MAX_JOBS=16 TORCHDYNAMO_DISABLE=1
+export SGLANG_ADMIN_API_KEY="$(cat /mnt/share/l00982084/glm-next-retune-20261125.IuGCKt/profile-admin.key)"
+export SGLANG_PROFILE_V2=1
+export SGLANG_TORCH_PROFILER_DIR=/mnt/share/l00982084/glm-next-retune-20261125.IuGCKt/profiles
+
+exec python3 -u -m sglang.launch_server \
+  --model-path /mnt/weight/GLM-5.3-Flash-BF16 \
+  --dtype bfloat16 \
+  --kv-cache-dtype bf16 \
+  --attention-backend ascend \
+  --device npu \
+  --tp-size 16 \
+  --attn-dp-size 2 \
+  --ep-size 16 \
+  --moe-a2a-backend deepep \
+  --deepep-mode auto \
+  --nnodes 2 \
+  --node-rank 0 \
+  --dist-init-addr 172.27.12.101:29561 \
+  --context-length 73728 \
+  --chunked-prefill-size 8192 \
+  --max-prefill-tokens 8192 \
+  --trust-remote-code \
+  --mem-fraction-static 0.87 \
+  --mamba-track-interval 512 \
+  --served-model-name GLM-NEXT \
+  --load-format auto \
+  --max-running-requests 96 \
+  --pre-warm-nccl \
+  --cuda-graph-bs-decode 1 2 4 8 16 24 32 48 64 80 96 \
+  --watchdog-timeout 1200 \
+  --host 127.0.0.1 \
+  --port 8811 \
+  --speculative-algorithm NEXTN \
+  --speculative-draft-model-path /mnt/weight/GLM-5.3-Flash-BF16 \
+  --speculative-draft-kv-cache-dtype bf16 \
+  --speculative-eagle-topk 1 \
+  --speculative-num-steps 3 \
+  --speculative-num-draft-tokens 4
+
+
+
+for i in $(seq 1 4); do
+  echo "=== Run $i ==="
+  PYTHONPATH=/mnt/share/c00944022/sglang/python:$PYTHONPATH python -m sglang.bench_serving \
+  --backend sglang \
+  --host 141.61.53.110 --port 6677 \
+  --dataset-name generated-shared-prefix \
+  --gsp-num-groups 1 \
+  --gsp-prompts-per-group 128 \
+  --gsp-system-prompt-len 0 \
+  --gsp-question-len 2048 \
+  --gsp-output-len 32768 \
+  --model /mnt/share/c00944022/GLM-5.2 \
+  --max-concurrency 64 \
+  --request-rate inf \
+  --warmup-requests 0 \
+  --random-range-ratio 1.0 \
+  --flush-cache
+done
